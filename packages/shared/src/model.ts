@@ -384,6 +384,10 @@ export function codexModelFamily(slug: string): string {
   return slug.startsWith("openai.gpt-") ? slug.slice("openai.".length) : slug;
 }
 
+export function modelUsesVoiceMessages(slug: string): boolean {
+  return codexModelFamily(slug) === "gpt-6.3-astra";
+}
+
 export function formatModelSlugName(slug: string): string {
   const separator = slug.lastIndexOf("/") + 1;
   const prefix = slug.slice(0, separator);

@@ -42,6 +42,7 @@ export function GlobalVoiceInputControl(props: { readonly children: ReactNode })
     voice.state,
     voice.elapsedSeconds,
     resolveMessage,
+    voice.session.isVoiceMessage,
   );
   const visible =
     presentation.statusLabel !== null &&
@@ -100,6 +101,7 @@ function EdgeDictationPill(props: {
     voice.state,
     voice.elapsedSeconds,
     resolveMessage,
+    voice.session.isVoiceMessage,
   );
   const phase = voice.state.phase;
   const isError = phase === "error";
@@ -195,14 +197,16 @@ function EdgeDictationPill(props: {
                   seconds={voice.elapsedSeconds}
                 />
                 <Pressable
-                  accessibilityLabel={gt`Finish dictation`}
+                  accessibilityLabel={
+                    voice.session.isVoiceMessage ? gt`Send voice message` : gt`Finish dictation`
+                  }
                   accessibilityRole="button"
                   className="size-[30px] items-center justify-center active:opacity-70"
                   onPress={voice.stop}
                 >
                   <View className="size-[24px] items-center justify-center rounded-full bg-primary">
                     <SymbolView
-                      name="checkmark"
+                      name={voice.session.isVoiceMessage ? "arrow.up" : "checkmark"}
                       size={12}
                       weight="semibold"
                       tintColorClassName="accent-primary-foreground"

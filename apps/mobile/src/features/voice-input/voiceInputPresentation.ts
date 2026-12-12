@@ -16,6 +16,7 @@ export function resolveVoiceComposerPresentation(
   state: VoiceInputState,
   elapsedSeconds: number,
   resolve: MessageResolver = m,
+  voiceMessage = false,
 ): VoiceComposerPresentation {
   switch (state.phase) {
     case "idle":
@@ -65,7 +66,9 @@ export function resolveVoiceComposerPresentation(
         trailingAction: "confirm",
         showsSend: false,
         statusKind: "active",
-        statusLabel: resolve(msg({ context: "voice input status" })`Transcribing`),
+        statusLabel: voiceMessage
+          ? resolve(msg("Sending…"))
+          : resolve(msg({ context: "voice input status" })`Transcribing`),
         confirmationEnabled: false,
       };
   }

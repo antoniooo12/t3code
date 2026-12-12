@@ -84,6 +84,8 @@ type HookInput = {
   readonly projectId?: ProjectId | null | undefined;
   readonly projectName?: string | null | undefined;
   readonly ownerKey: string;
+  /** Captures the send target before the microphone opens, even if the editor later moves. */
+  readonly captureVoiceMessage?: (() => NonNullable<VoiceInputTarget["voiceMessage"]>) | undefined;
   readonly disabled?: boolean | undefined;
   /**
    * Until a destination is chosen, voice input is offered and its first gesture opens Voice
@@ -115,7 +117,7 @@ type HookInput = {
 };
 
 /**
- * Microphone audio leaves this device only for the environment the person chose in
+ * Dictation audio leaves this device only for the environment the person chose in
  * Voice settings. Nothing is inferred from the primary or the draft's environment, and
  * the recording is abandoned the moment that choice changes or its connection drops.
  * Apple Speech ("device") keeps audio on this Mac and needs no environment.
@@ -143,6 +145,7 @@ export function useVoiceTranscriptionDestination() {
     ] === true;
   return {
     ...(hydrated && choice === null ? { offerFirstRunSetup: true } : {}),
+    voiceMessagesEnabled: hydrated && choice !== "off",
     environmentId,
     ...(device ? { device: true, onDevice: appleSpeechAvailable } : {}),
     ...(provider ? { cloudProvider: provider } : {}),
@@ -160,17 +163,17 @@ export function useVoiceTranscriptionDestination() {
 export function useEnvironmentSpeechInput(input: HookInput) {
   const navigate = useNavigate();
   const destination = useVoiceTranscriptionDestination();
+  const voiceMessage = input.captureVoiceMessage !== undefined;
   const prepared = destination.prepared;
   const onDevice = destination.onDevice === true;
   const grantId = destination.grantId;
   const cloudProvider = destination.cloudProvider;
-  const cloudModel = destination.cloudModel;
   const draftCapabilities = useEnvironment(input.environmentId)?.serverConfig?.environment
     .capabilities;
   const originatingConnection = Option.getOrNull(usePreparedConnection(input.environmentId));
-  const canCleanUp = useEnvironmentScope(input.environmentId, AuthOrchestrationOperateScope);
+  const canOperate = useEnvironmentScope(input.environmentId, AuthOrchestrationOperateScope);
   const cleanupPrepared =
-    canCleanUp &&
+    canOperate &&
     (draftCapabilities?.voiceTranscription || draftCapabilities?.cloudVoiceTranscription)
       ? originatingConnection
       : null;
@@ -199,13 +202,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     setSetup(INITIAL_SETUP);
   }
 
-  const session = useRetainedVoiceInputSession({
-    prepared,
-    grantId,
-    onDevice,
-    cloudProvider,
-    cloudModel,
-  });
+  const session = useRetainedVoiceInputSession(destination);
   const snapshot = useVoiceInputSessionSnapshot(session);
   const owns = snapshot.target?.ownerKey === input.ownerKey;
   const activity = useVoiceInputSessionActivity(session, input.ownerKey);
@@ -237,7 +234,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes the chosen environment's speech status once its connection is available
   useEffect(() => {
-    if (!prepared || cloudProvider) return;
+    if (voiceMessage || !prepared || cloudProvider) return;
     let disposed = false;
     void probeSpeechStatus(prepared)
       .then((value) => {
@@ -249,7 +246,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     return () => {
       disposed = true;
     };
-  }, [prepared, cloudProvider]);
+  }, [prepared, cloudProvider, voiceMessage]);
   const currentStatus = !cloudProvider && status?.prepared === prepared ? status.value : null;
   const setupModelId = setup.model?.id;
 
@@ -282,16 +279,21 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     };
   }, [prepared, setup.downloading, setup.open, setupModelId]);
 
-  const previousOwnerRef = useRef(input.ownerKey);
+  const previousOwnerRef = useRef({ key: input.ownerKey, voiceMessage });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- abandons a recording that cannot outlive its editor when the draft's owner changes
   useEffect(() => {
     const previous = previousOwnerRef.current;
-    if (previous === input.ownerKey && !input.disabled) return;
-    previousOwnerRef.current = input.ownerKey;
+    if (
+      previous.key === input.ownerKey &&
+      previous.voiceMessage === voiceMessage &&
+      !input.disabled
+    )
+      return;
+    previousOwnerRef.current = { key: input.ownerKey, voiceMessage };
     startRequestRef.current += 1;
-    if (previous !== input.ownerKey) session?.ownerChanged(previous);
+    if (previous.key !== input.ownerKey) session?.ownerChanged(previous.key);
     else if (session?.ownerKey === input.ownerKey) session.cancel();
-  }, [input.ownerKey, input.disabled, session]);
+  }, [input.ownerKey, input.disabled, session, voiceMessage]);
 
   const submitAfterDictation = useStableCallback((submit: (text: string) => void) => {
     if (latestRef.current.input.disabled || state.phase === "preparing") return;
@@ -322,6 +324,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     const live = () => mountedRef.current && latestRef.current.input.ownerKey === owner;
     return {
       ownerKey: owner,
+      voiceMessage: latestRef.current.input.captureVoiceMessage?.(),
       label: latestRef.current.input.label ?? null,
       persistent: persistent !== null,
       open: persistent?.open ?? null,
@@ -385,6 +388,17 @@ export function useEnvironmentSpeechInput(input: HookInput) {
 
   const start = useStableCallback(async () => {
     if (latestRef.current.input.disabled || (setup.open && setup.downloading)) return;
+    if (voiceMessage) {
+      if (
+        session &&
+        destination.voiceMessagesEnabled &&
+        canOperate &&
+        !voiceInputBlocksSubmission(session.state)
+      ) {
+        await session.start(createTarget());
+      }
+      return;
+    }
     if (!grantId) {
       if (destination.offerFirstRunSetup && latestRef.current.input.offerSetup !== false)
         await navigate({ to: "/settings/voice", hash: "voice-transcription-destination" });
@@ -521,7 +535,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
             (status?.prepared === prepared && status.value?.supported !== false)));
   return {
     available:
-      destinationReady &&
+      (voiceMessage ? destination.voiceMessagesEnabled && canOperate : destinationReady) &&
       !busyElsewhere &&
       typeof navigator !== "undefined" &&
       Boolean(navigator.mediaDevices?.getUserMedia) &&

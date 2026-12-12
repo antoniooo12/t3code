@@ -18,6 +18,7 @@ const SILENT_LEVELS: ReadonlyArray<number> = Array<number>(VOICE_WAVEFORM_SAMPLE
 export type VoiceInputTarget = {
   readonly ownerKey: string;
   readonly label?: string;
+  readonly onVoiceMessage?: ((uri: string, signal: AbortSignal) => Promise<void>) | undefined;
   readonly readDraft: () => VoiceDraftSnapshot | null;
   readonly commitDraft: VoiceInputControllerDependencies["commitDraft"];
 };
@@ -107,6 +108,10 @@ export class VoiceInputSession {
     return this.target?.label ?? null;
   }
 
+  get isVoiceMessage(): boolean {
+    return this.target?.onVoiceMessage !== undefined;
+  }
+
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
@@ -134,7 +139,7 @@ export class VoiceInputSession {
     if (voiceInputBlocksSubmission(this.controller.currentState)) return Promise.resolve();
     this.target = target;
     this.startText = target.readDraft()?.text ?? null;
-    return this.controller.start();
+    return this.controller.start(target.onVoiceMessage);
   }
 
   dispose(): void {

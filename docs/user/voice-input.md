@@ -1,8 +1,16 @@
 # Voice input
 
-Dictate into the composer, citation comments, diff/file annotations, PR comments, and desktop browser annotations. Transcripts land in your draft for review—nothing is sent to an agent until you submit.
+Use the microphone to send a recording to GPT-6.3 Astra or dictate text into a draft.
 
-## Choose where audio goes
+## Send a voice message to Astra
+
+Select **GPT-6.3 Astra** as the only model in the thread composer. Tap the microphone to record, then the arrow to send. On web and desktop, `mod+shift+d` also starts and finishes the recording. Finishing a recording sends it immediately, including when you release a held shortcut or reach the five-minute limit. Press **Cancel** or `Esc` to discard it.
+
+The recording and any text in the composer go to the thread where you started recording, even if you switch threads. The audio is stored as a file attachment in that thread’s environment. Astra receives the path to the file. You don’t need to set up transcription for voice messages.
+
+## Choose where dictation audio goes
+
+For other models, multi-model sends, and text fields such as comments and annotations, dictation inserts text into your draft for review.
 
 - **Web and desktop**: Nothing is recorded or sent until you choose a destination in **Settings → Voice → Transcribe with**:
   - **On this Mac (Apple Speech)** (macOS 26+ desktop): Transcribes locally on your Mac (silence filtering and filler removal unavailable; dictionary applies only with cleanup enabled).

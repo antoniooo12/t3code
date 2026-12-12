@@ -64,6 +64,41 @@ function createSession(
 describe("global voice input", () => {
   beforeEach(() => resetVoiceInputGlobalsForTests());
 
+  it("passes the original file only to the starting composer and skips transcription", async () => {
+    const { session, recorder, prepare } = createSession();
+    const commit = vi.fn();
+    const send = vi.fn(async () => {});
+    const other = vi.fn(async () => {});
+    const target = createVoiceInputTarget("first", () => "", commit, { start: 0, end: 0 });
+    await session.start({ ...target, onVoiceMessage: send });
+    expect(session.isVoiceMessage).toBe(true);
+    await session.start({ ...target, ownerKey: "second", onVoiceMessage: other });
+    await session.controller.stop();
+    expect(send).toHaveBeenCalledExactlyOnceWith(recorder.uri, expect.any(AbortSignal));
+    expect(other).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+    await session.start(target);
+    expect(session.isVoiceMessage).toBe(false);
+    await session.controller.stop();
+    expect(commit).toHaveBeenCalledWith("spoken text", { start: 11, end: 11 });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("does not send a voice message over an edited draft", async () => {
+    const { session } = createSession();
+    let text = "original";
+    const send = vi.fn(async () => {});
+    await session.start({
+      ...createVoiceInputTarget("first", () => text, vi.fn(), { start: 0, end: 0 }),
+      onVoiceMessage: send,
+    });
+    text = "another message";
+    await session.controller.stop();
+    expect(send).not.toHaveBeenCalled();
+    expect(session.controller.currentState.phase).toBe("error");
+  });
+
   it.each(["complete"])(
     "protects recording from inline playback and releases its session after %s",
     async (outcome) => {

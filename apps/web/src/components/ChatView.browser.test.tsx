@@ -1,6 +1,12 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ORCHESTRATION_V2_WS_METHODS, RunId, ThreadId, WS_METHODS } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
@@ -19,6 +25,7 @@ import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "~/state/threads";
 import {
+  CODEX_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
@@ -40,7 +47,7 @@ const PNG = Uint8Array.from(
 );
 
 /** Accepts every attachment upload without sending its bytes, until disposed. */
-function acceptAttachmentUploads(): Disposable {
+function acceptAttachmentUploads(onFile?: (file: File) => void): Disposable {
   const mint = answerRpc(WS_METHODS.attachmentsCreateUploadUrl, () =>
     Effect.succeed({ attachmentId: "upload-1", relativeUrl: "/upload", expiresAt: 0 }),
   );
@@ -51,7 +58,9 @@ function acceptAttachmentUploads(): Disposable {
   const status = vi.spyOn(XMLHttpRequest.prototype, "status", "get").mockReturnValue(200);
   const send = vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (
     this: XMLHttpRequest,
+    body,
   ) {
+    if (body instanceof File) onFile?.(body);
     queueMicrotask(() => this.dispatchEvent(new ProgressEvent("load")));
   });
   return {
@@ -427,6 +436,93 @@ it("a rejected send leaves the timeline when a new draft was typed meanwhile", a
   await expect.element(page.getByText("Failed prompt")).not.toBeInTheDocument();
   expect(editor.element().textContent).toContain("Next draft");
 });
+
+it.each(["here", "after navigating away"] as const)(
+  "sends a voice message once to the starting Astra thread %s",
+  async (where) => {
+    await page.viewport(1280, 800);
+    const model = "gpt-6.3-astra";
+    const thread = {
+      ...threadWithHistory(where === "here" ? "here" : "away", 1),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model },
+    };
+    const other = threadWithHistory("other-voice-thread", 1);
+    using _environment = installFakeEnvironment([thread, other], {
+      acceptCommands: true,
+      providers: [
+        {
+          ...CODEX_PROVIDER,
+          models: [
+            ...CODEX_PROVIDER.models,
+            { slug: model, name: "GPT-6.3 Astra", isCustom: false, capabilities: null },
+          ],
+        },
+      ],
+    });
+    const files: File[] = [];
+    using _uploads = acceptAttachmentUploads((file) => files.push(file));
+    const audio = new AudioContext();
+    await using _audio = { [Symbol.asyncDispose]: () => audio.close() };
+    const tone = audio.createOscillator();
+    const microphone = audio.createMediaStreamDestination();
+    tone.connect(microphone);
+    tone.start();
+    using _record = vi
+      .spyOn(navigator.mediaDevices, "getUserMedia")
+      .mockImplementation(async () => microphone.stream.clone());
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    const start = page.getByRole("button", { name: "Record a voice message for this thread" });
+    const finish = page.getByRole("button", { name: "Send voice message" });
+    await page.getByTestId("composer-editor").click();
+    await expect.element(start).toBeEnabled();
+    if (where === "here") {
+      await insertText("Use this recording");
+    }
+    await start.click();
+    await audio.resume();
+    await expect.element(finish).toBeEnabled();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(start).toBeEnabled();
+    expect(files).toHaveLength(0);
+    await start.click();
+    await expect.element(finish).toBeEnabled();
+    expect(page.getByRole("button", { name: "Submit message" }).query()).toBeNull();
+    await expect.element(page.getByText(/^0:0[1-9]$/)).toBeVisible();
+    if (where === "after navigating away") {
+      await router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+      await expect.element(page.getByText("Answer 0 for other-voice-thread.")).toBeVisible();
+    }
+    await finish.click();
+    const messages = () =>
+      dispatchedCommands().filter((command) => command.type === "message.dispatch");
+    await vi.waitFor(() => expect(messages()).toHaveLength(1));
+    expect(messages()[0]).toMatchObject({
+      threadId: thread.id,
+      ...(where === "here" ? { text: expect.stringContaining("Use this recording") } : {}),
+      attachments: [expect.objectContaining({ type: "file", mimeType: "audio/wav" })],
+    });
+    expect(files).toHaveLength(1);
+    const data = await files[0]!.arrayBuffer();
+    expect(new TextDecoder().decode(data.slice(0, 4))).toBe("RIFF");
+    expect(new DataView(data).getUint32(24, true)).toBe(16_000);
+    expect(new Int16Array(data, 44).some((sample) => sample !== 0)).toBe(true);
+    if (where !== "after navigating away") await expect.element(start).toBeEnabled();
+    else {
+      await expect.element(page.getByRole("button", { name: "Start voice input" })).toBeVisible();
+    }
+  },
+);
 
 it("Enter on an empty prompt resumes an interrupted thread", async () => {
   const history = threadWithHistory("interrupted", 1);

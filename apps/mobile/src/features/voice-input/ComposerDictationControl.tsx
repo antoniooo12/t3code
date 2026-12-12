@@ -499,6 +499,7 @@ export function ComposerDictationPrimaryAction({
   readonly ref?: Ref<ViewInstance>;
   readonly size?: "regular" | "large";
   readonly state: VoiceInputState;
+  readonly voiceMessage?: boolean;
   readonly presentation: VoiceComposerPresentation;
   readonly isAvailable: boolean;
   readonly disabled?: boolean;
@@ -514,11 +515,13 @@ export function ComposerDictationPrimaryAction({
         size={props.size}
         accessibilityLabel={
           props.presentation.confirmationEnabled
-            ? gt`Finish dictation`
+            ? props.voiceMessage
+              ? gt`Send voice message`
+              : gt`Finish dictation`
             : (props.presentation.statusLabel ?? gt`Preparing voice input`)
         }
         disabled={!props.presentation.confirmationEnabled}
-        icon="checkmark"
+        icon={props.voiceMessage ? "arrow.up" : "checkmark"}
         loading={!props.presentation.confirmationEnabled}
         onPress={props.onConfirm}
         variant="primary"
@@ -536,6 +539,7 @@ export function ComposerDictationStartAction({
   readonly ref?: Ref<ViewInstance>;
   readonly size?: "regular" | "large";
   readonly state: VoiceInputState;
+  readonly voiceMessage?: boolean;
   readonly isAvailable: boolean;
   readonly disabled?: boolean;
   readonly onStart: () => void;
@@ -548,7 +552,13 @@ export function ComposerDictationStartAction({
     <VoiceActionButton
       ref={ref}
       size={props.size}
-      accessibilityLabel={openSettings ? gt`Open microphone settings` : gt`Start dictation`}
+      accessibilityLabel={
+        openSettings
+          ? gt`Open microphone settings`
+          : props.voiceMessage
+            ? gt`Record a voice message for this thread`
+            : gt`Start dictation`
+      }
       disabled={props.disabled}
       icon="mic"
       onPress={

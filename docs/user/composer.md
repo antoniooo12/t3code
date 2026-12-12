@@ -151,7 +151,7 @@ On mobile, **Background playback** allows speech to continue while the app is in
 
 ## Voice input
 
-Dictate into the composer with the microphone button or `mod+shift+d` (web and desktop). Audio stays on-device or goes only to an environment/provider you explicitly choose in **Settings → Voice**. See [Voice input](./voice-input.md) for setup, mobile dictation, and microphone priority.
+Use the microphone button or `mod+shift+d` (web and desktop). With GPT-6.3 Astra selected alone, finishing a recording sends the audio file to the thread. Other models use dictation with the destination you choose in **Settings → Voice**. See [Voice input](./voice-input.md) for details.
 
 ## Queued messages
 

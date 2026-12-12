@@ -98,6 +98,7 @@ vi.mock("expo-image-manipulator", () => ({
 vi.mock("./uuid", () => ({ uuidv4: () => "attachment-id" }));
 
 import {
+  createVoiceMessageAttachment,
   isComposerImageAttachment,
   pickComposerFiles,
   pickComposerImages,
@@ -144,6 +145,21 @@ describe("composer file attachments", () => {
     });
     imageFiles.clear();
     sizeOtherFilesAs(42);
+  });
+
+  it("keeps a sendable audio file when the recorder deletes its temporary copy", async () => {
+    const uri = "file:///caches/recording.m4a";
+    const bytes = "AAAAHGZ0eXBNNEEg";
+    imageFiles.set(uri, bytes);
+    const attachment = await createVoiceMessageAttachment(uri, 1024);
+    imageFiles.delete(uri);
+    expect(attachment).toMatchObject({
+      type: "file",
+      mimeType: "audio/mp4",
+      name: expect.stringMatching(/\.m4a$/),
+      sizeBytes: Buffer.from(bytes, "base64").length,
+    });
+    expect(imageFiles.get(attachment.fileUri)).toBe(bytes);
   });
 
   describe("photo library image conversion", () => {

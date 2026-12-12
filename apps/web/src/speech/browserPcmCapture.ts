@@ -18,18 +18,32 @@ type PreparedBrowserTranscription = PreparedVoiceTranscription & {
   readonly streaming?: VoiceStreamingSession & { readonly feed: (pcm: Float32Array) => void };
 };
 
+type BrowserPcmCaptureInput = {
+  readonly getMicrophoneId: () => string | Promise<string>;
+  readonly onLevel: (level: number) => void;
+  readonly onDurationLimit: () => void;
+  readonly onError: (message: string, code?: VoiceInputErrorCode) => void;
+};
+
+type PrepareTranscription = (
+  options: VoiceTranscriptionOptions,
+  canStream: () => boolean,
+) => Promise<PreparedBrowserTranscription>;
+
 export function createBrowserPcmCapture(
-  input: {
-    readonly getMicrophoneId: () => string | Promise<string>;
-    readonly onLevel: (level: number) => void;
-    readonly onDurationLimit: () => void;
-    readonly onError: (message: string, code?: VoiceInputErrorCode) => void;
-  },
-  prepare: (
-    options: VoiceTranscriptionOptions,
-    canStream: () => boolean,
-  ) => Promise<PreparedBrowserTranscription>,
+  input: BrowserPcmCaptureInput,
+  prepare: PrepareTranscription,
 ) {
+  const { prepareTranscription, ...capture } = createBrowserPcmRecorder(input);
+  return {
+    ...capture,
+    transcriber: {
+      prepare: (options: VoiceTranscriptionOptions) => prepareTranscription(options, prepare),
+    },
+  };
+}
+
+export function createBrowserPcmRecorder(input: BrowserPcmCaptureInput) {
   let stream: MediaStream | undefined;
   let recordingUri: string | null = null;
   let chunks: Float32Array<ArrayBuffer>[] = [];
@@ -66,7 +80,8 @@ export function createBrowserPcmCapture(
     get uri() {
       return recordingUri;
     },
-    prepareToRecordAsync: async () => {
+    prepareToRecordAsync: async (recordingSignal) => {
+      signal = recordingSignal ?? signal;
       const captureSignal = signal;
       if (!captureSignal) throw new Error(m(msg("Voice transcription is not prepared.")));
       captureSignal.throwIfAborted();
@@ -184,53 +199,54 @@ export function createBrowserPcmCapture(
       URL.revokeObjectURL(uri);
       if (recordingUri === uri) recordingUri = null;
     },
-    transcriber: {
-      prepare: async (options: VoiceTranscriptionOptions): Promise<PreparedVoiceTranscription> => {
-        signal = options.signal;
-        let acceptingAudio = true;
-        stopAcceptingAudio = () => {
-          acceptingAudio = false;
-        };
-        const canStream = () => acceptingAudio && !options.signal.aborted;
-        let streaming: VoiceStreamingSession | undefined;
-        let destination: PreparedBrowserTranscription | undefined;
-        const pending = prepare(options, canStream)
-          .then((prepared) => {
-            options.signal.throwIfAborted();
-            destination = prepared;
-            if (canStream() && prepared.streaming) {
-              streaming = prepared.streaming;
-              feed = prepared.streaming.feed;
-              for (const chunk of chunks) feed(chunk);
-              chunks = [];
-            }
-            return prepared;
-          })
-          .catch((cause: unknown) => {
-            const error = new VoiceTranscriptionError({
-              code: "preparation-failed",
-              message: isVoiceTranscriptionError(cause)
-                ? cause.message
-                : m(msg("Could not prepare voice transcription.")),
-              cause,
-            });
-            if (canStream()) input.onError(error.message);
-            throw error;
+    prepareTranscription: async (
+      options: VoiceTranscriptionOptions,
+      prepare: PrepareTranscription,
+    ): Promise<PreparedVoiceTranscription> => {
+      signal = options.signal;
+      let acceptingAudio = true;
+      stopAcceptingAudio = () => {
+        acceptingAudio = false;
+      };
+      const canStream = () => acceptingAudio && !options.signal.aborted;
+      let streaming: VoiceStreamingSession | undefined;
+      let destination: PreparedBrowserTranscription | undefined;
+      const pending = prepare(options, canStream)
+        .then((prepared) => {
+          options.signal.throwIfAborted();
+          destination = prepared;
+          if (canStream() && prepared.streaming) {
+            streaming = prepared.streaming;
+            feed = prepared.streaming.feed;
+            for (const chunk of chunks) feed(chunk);
+            chunks = [];
+          }
+          return prepared;
+        })
+        .catch((cause: unknown) => {
+          const error = new VoiceTranscriptionError({
+            code: "preparation-failed",
+            message: isVoiceTranscriptionError(cause)
+              ? cause.message
+              : m(msg("Could not prepare voice transcription.")),
+            cause,
           });
-        void pending.catch(() => {});
-        return {
-          get locale() {
-            return destination?.locale ?? "auto";
-          },
-          get streaming() {
-            return streaming;
-          },
-          async transcribe(uri, transcriptionOptions) {
-            const prepared = await pending;
-            return prepared.transcribe(uri, transcriptionOptions);
-          },
-        };
-      },
+          if (canStream()) input.onError(error.message);
+          throw error;
+        });
+      void pending.catch(() => {});
+      return {
+        get locale() {
+          return destination?.locale ?? "auto";
+        },
+        get streaming() {
+          return streaming;
+        },
+        async transcribe(uri, transcriptionOptions) {
+          const prepared = await pending;
+          return prepared.transcribe(uri, transcriptionOptions);
+        },
+      };
     },
   };
 }

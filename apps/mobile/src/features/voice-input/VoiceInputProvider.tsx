@@ -91,7 +91,9 @@ export const voiceInputAtom = Atom.make((get) => {
     void session.controller.appMovedToBackground();
   });
   const recorder = createLazyVoiceRecorder({
-    getDestination: () => (registry.get(voiceRouteAtom) === null ? "local" : "environment"),
+    // Android's live speech recorder writes raw PCM. Voice messages need the file recorder's M4A.
+    getDestination: () =>
+      !session.isVoiceMessage && registry.get(voiceRouteAtom) === null ? "local" : "environment",
     create: (destination) =>
       destination === "local"
         ? createVoiceRecorder(VOICE_RECORDING_OPTIONS)

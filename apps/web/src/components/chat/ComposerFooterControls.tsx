@@ -209,7 +209,7 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
   followUpBehavior: "queue" | "steer";
   canSteer: boolean;
   alternateShortcutLabel: string | null;
-  voiceInputActive?: boolean;
+  activeVoiceInput: "dictation" | "message" | null;
   isSendBusy: boolean;
   isSendHeld?: boolean;
   sendDisabledReason: string | null;
@@ -227,6 +227,8 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
   keepFullHistory: boolean;
   onToggleKeepFullHistory: () => void;
 }) {
+  // The message recorder already has its own Send button.
+  if (props.activeVoiceInput === "message") return props.children;
   return (
     <>
       <ComposerPrimaryActions
@@ -239,7 +241,7 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
         followUpBehavior={props.followUpBehavior}
         canSteer={props.canSteer}
         alternateShortcutLabel={props.alternateShortcutLabel}
-        voiceInputActive={props.voiceInputActive ?? false}
+        voiceInputActive={props.activeVoiceInput === "dictation"}
         isSendBusy={props.isSendBusy}
         isSendHeld={props.isSendHeld ?? false}
         sendDisabledReason={props.sendDisabledReason}

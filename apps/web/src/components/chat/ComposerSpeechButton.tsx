@@ -1,7 +1,7 @@
 import type { VoiceInputState } from "@t3tools/client-runtime/voice-input";
 import { speechModelDownloadPercent } from "@t3tools/shared/speech";
 import { msg, useGT, useMessages } from "gt-react";
-import { CheckIcon, MicIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, CheckIcon, MicIcon, XIcon } from "lucide-react";
 import { useEffect, useState, type PointerEvent, type ReactElement } from "react";
 
 import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
@@ -121,6 +121,7 @@ function ShortcutTooltip(props: {
 
 export function ComposerSpeechButton(props: {
   state: VoiceInputState;
+  voiceMessage?: boolean;
   shortcutLabel?: string | null;
   disabled?: boolean;
   /** Compact matches the `xs` buttons beside text-field editors. */
@@ -129,7 +130,9 @@ export function ComposerSpeechButton(props: {
 }) {
   const gt = useGT();
   if (props.state.phase !== "idle") return null;
-  const label = gt`Start voice input`;
+  const label = props.voiceMessage
+    ? gt`Record a voice message for this thread`
+    : gt`Start voice input`;
 
   return (
     <ShortcutTooltip label={label} shortcut={props.shortcutLabel}>
@@ -153,6 +156,7 @@ export function ComposerSpeechButton(props: {
 
 export function ComposerSpeechRecordingPill(props: {
   state: VoiceInputState;
+  voiceMessage?: boolean;
   progress: DownloadProgress;
   finishShortcutLabel?: string | null;
   cancelShortcutLabel?: string | null;
@@ -187,6 +191,9 @@ export function ComposerSpeechRecordingPill(props: {
   }
   const presentation = resolveSpeechPresentation(props.state, props.progress, m);
   if (!presentation.active) return null;
+  const status =
+    props.voiceMessage && phase === "transcribing" ? gt`Sending…` : presentation.status;
+  const finishLabel = props.voiceMessage ? gt`Send voice message` : gt`Finish voice input`;
   const recording = phase === "recording";
   const starting = phase === "preparing" && props.progress === null;
   const showRecordingLayout = starting || recording;
@@ -214,11 +221,11 @@ export function ComposerSpeechRecordingPill(props: {
         )}
         role="status"
         aria-live={recording ? "off" : "polite"}
-        aria-label={presentation.status ?? undefined}
+        aria-label={status ?? undefined}
       >
         {showRecordingLayout ? (
           <>
-            {starting && <span className="sr-only">{presentation.status}</span>}
+            {starting && <span className="sr-only">{status}</span>}
             <RecordingStatus
               preparing={starting}
               level={starting ? 0 : props.level}
@@ -229,9 +236,7 @@ export function ComposerSpeechRecordingPill(props: {
         ) : (
           <>
             <Spinner aria-hidden size="sm" tone="muted" className="shrink-0" />
-            <span className="min-w-0 truncate text-sm text-muted-foreground">
-              {presentation.status}
-            </span>
+            <span className="min-w-0 truncate text-sm text-muted-foreground">{status}</span>
           </>
         )}
       </div>
@@ -247,17 +252,23 @@ export function ComposerSpeechRecordingPill(props: {
           {gt({ context: "verb, skips cleaning up the transcript" })`Skip`}
         </Button>
       ) : showRecordingLayout ? (
-        <ShortcutTooltip label={gt`Finish voice input`} shortcut={props.finishShortcutLabel}>
+        <ShortcutTooltip label={finishLabel} shortcut={props.finishShortcutLabel}>
           <Button
             type="button"
             size={compact ? "icon-xs-pill" : "icon-sm-pill"}
-            aria-label={gt`Finish voice input`}
+            aria-label={finishLabel}
             disabled={starting}
             onPointerDown={keepFocus}
             onClick={props.onStop}
             className="shrink-0"
           >
-            {starting ? <Spinner aria-hidden /> : <CheckIcon />}
+            {starting ? (
+              <Spinner aria-hidden />
+            ) : props.voiceMessage ? (
+              <ArrowUpIcon />
+            ) : (
+              <CheckIcon />
+            )}
           </Button>
         </ShortcutTooltip>
       ) : null}

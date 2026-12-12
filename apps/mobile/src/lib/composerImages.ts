@@ -281,6 +281,17 @@ export async function removePersistedComposerAttachmentFile(uri: string): Promis
   }
 }
 
+/** The recorder deletes its temporary M4A after stop. The draft and outbox need an owned copy. */
+export function createVoiceMessageAttachment(uri: string, maxBytes: number) {
+  return createComposerFileAttachment({
+    uri,
+    name: `voice-message-${Date.now()}.m4a`,
+    mimeType: "audio/mp4",
+    sizeBytes: null,
+    maxBytes,
+  });
+}
+
 export async function createComposerFileAttachment(input: {
   readonly uri: string;
   readonly name: string;

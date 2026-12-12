@@ -20,12 +20,13 @@ import type {
   SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS, EnvironmentInternalError } from "@t3tools/contracts";
-import { resolveSpeechVocabulary } from "@t3tools/shared/speech";
+import { encodeSpeechWav, resolveSpeechVocabulary } from "@t3tools/shared/speech";
 import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
+import { createBrowserPcmRecorder } from "./browserPcmCapture";
 import {
   createAppleSpeechVoiceInputPlatform,
   createBrowserVoiceInputPlatform,
@@ -63,6 +64,12 @@ export type VoiceInputTarget = {
   readonly open: (() => void) | null;
   readonly readDraft: () => DraftInput | null;
   readonly commitDraft: (text: string, selection: DraftInput["selection"]) => void;
+  readonly voiceMessage?:
+    | {
+        readonly attach: (file: File) => string | null;
+        readonly submit: (text: string) => void;
+      }
+    | undefined;
   readonly readContext: () => VoiceRecordingContext;
 };
 
@@ -79,9 +86,9 @@ export type VoiceInputSessionActivity = {
 };
 
 type SessionKey = {
-  /** Null is Apple Speech, which transcribes on this Mac without an environment. */
   readonly prepared: PreparedConnection | null;
-  readonly grantId: string;
+  /** Without a transcription destination only explicit voice messages can record. */
+  readonly grantId: string | null;
   readonly cloudProvider: CloudSpeechProvider | undefined;
   readonly cloudModel: CloudSpeechModelId | undefined;
 };
@@ -126,7 +133,7 @@ export class VoiceInputSession {
 
   constructor(key: SessionKey) {
     this.key = key;
-    const hasAudioConsent = bindAudioGrant(key.grantId);
+    const hasAudioConsent = key.grantId ? bindAudioGrant(key.grantId) : () => false;
     let recordingPreferences:
       | {
           readonly cleanup: SpeechPostProcessingOptions | null;
@@ -190,7 +197,9 @@ export class VoiceInputSession {
             if (!this.disposed) this.publishActivity({ ...this.activity, preview });
           },
         })
-      : createAppleSpeechVoiceInputPlatform(platformInput);
+      : key.grantId
+        ? createAppleSpeechVoiceInputPlatform(platformInput)
+        : { ...createBrowserPcmRecorder(platformInput), transcriber: null };
     const postProcess: NonNullable<VoiceInputControllerDependencies["postProcess"]> = (
       transcript,
       options,
@@ -297,21 +306,47 @@ export class VoiceInputSession {
     onSpeechStatus?: (status: EnvironmentSpeechStatus) => void,
   ): Promise<void> {
     if (this.disposed) return Promise.resolve();
-    const busyElsewhere =
-      voiceInputBlocksSubmission(this.controller.currentState) &&
-      this.target?.ownerKey !== target.ownerKey;
-    if (busyElsewhere) return Promise.resolve();
+    if (voiceInputBlocksSubmission(this.controller.currentState)) return Promise.resolve();
     this.pendingSubmission = null;
     this.target = target;
     this.onSpeechStatus = onSpeechStatus;
     this.publishActivity(SILENT_ACTIVITY);
     this.publish({ ...this.snapshot, target });
-    return this.controller.start();
+    if (!target.voiceMessage) return this.controller.start();
+    const startingText = target.readDraft()?.text;
+    return this.controller.start(async (uri, signal) => {
+      const response = await fetch(uri, { signal });
+      const samples = new Float32Array(await response.arrayBuffer());
+      signal.throwIfAborted();
+      const current = this.target;
+      if (
+        !samples.length ||
+        !current?.voiceMessage ||
+        current.ownerKey !== target.ownerKey ||
+        current.readDraft()?.text !== startingText
+      ) {
+        throw new Error(m(msg("Could not finish voice recording.")));
+      }
+      const file = new File([encodeSpeechWav(samples)], `voice-message-${Date.now()}.wav`, {
+        type: "audio/wav",
+      });
+      const text = current.voiceMessage.attach(file);
+      if (text === null) throw new Error(m(msg("Could not finish voice recording.")));
+      this.pendingSubmission = {
+        ownerKey: target.ownerKey,
+        submit: this.pendingSubmission?.submit ?? current.voiceMessage.submit,
+        text,
+      };
+    });
   }
 
   /** A newly mounted editor for the recording's draft replaces the target that started it. */
   adopt(target: VoiceInputTarget): void {
     if (this.disposed || this.target?.ownerKey !== target.ownerKey) return;
+    if (Boolean(target.voiceMessage) !== Boolean(this.target.voiceMessage)) {
+      this.cancel();
+      return;
+    }
     this.target = target;
     this.publish({ ...this.snapshot, target });
   }
@@ -430,17 +465,19 @@ export function useRetainedVoiceInputSession(input: {
   readonly onDevice?: boolean | undefined;
   readonly cloudProvider?: CloudSpeechProvider | undefined;
   readonly cloudModel?: CloudSpeechModelId | undefined;
+  readonly voiceMessagesEnabled?: boolean | undefined;
 }): VoiceInputSession | null {
-  const { grantId, cloudProvider, cloudModel } = input;
+  const { cloudProvider, cloudModel } = input;
   const prepared = input.onDevice ? null : input.prepared;
-  const ready = (input.onDevice === true || prepared !== null) && grantId !== null;
+  const grantId = input.onDevice || prepared ? input.grantId : null;
+  const ready = grantId !== null || input.voiceMessagesEnabled === true;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retains the shared recording session for this destination while mounted
   useEffect(() => {
-    if (!ready || !grantId || typeof navigator === "undefined") return;
+    if (!ready || typeof navigator === "undefined") return;
     return retainVoiceInputSession({ prepared, grantId, cloudProvider, cloudModel });
   }, [ready, prepared, grantId, cloudProvider, cloudModel]);
   return useSyncExternalStore(subscribeRegistry, () =>
-    ready && grantId ? findSession({ prepared, grantId, cloudProvider, cloudModel }) : null,
+    ready ? findSession({ prepared, grantId, cloudProvider, cloudModel }) : null,
   );
 }
 
