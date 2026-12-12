@@ -1,7 +1,13 @@
-import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
+import {
+  isAttachmentOnlyBootstrapPrompt,
+  remapComposerContextAttachments,
+  restoreAttachmentOnlyBootstrapPrompt,
+} from "@t3tools/shared/composerContextReferences";
 import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments.ts";
+import { truncate } from "@t3tools/shared/String";
 import {
   AuthProvidersManageScope,
+  type AuthSessionId,
   type ChatAttachment,
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
@@ -11,10 +17,11 @@ import * as Schema from "effect/Schema";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { rpcAuthorizationError } from "../auth/RpcAuthorization.ts";
 import * as ServerConfig from "../config.ts";
+import * as VoiceDrafts from "../speech/VoiceDrafts.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
 import * as AttachmentClaims from "./AttachmentClaims.ts";
-import { isProviderSignOutPrompt } from "./CommandPolicy.ts";
+import { isNativeMaintenanceCommand, isProviderSignOutPrompt } from "./CommandPolicy.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
@@ -123,12 +130,99 @@ export const withQueuedAttachmentsOnSignOutText = Effect.fn(
   return { ...command, attachments };
 });
 
+interface VoiceSender {
+  readonly sessionId: AuthSessionId;
+  readonly drafts: VoiceDrafts.VoiceDraftService;
+}
+
+const voiceTitle = (text: string) =>
+  isAttachmentOnlyBootstrapPrompt(text) ? "Voice message" : truncate(text.replace(/\s+/gu, " "));
+
+const resolveVoice = Effect.fn("ThreadMessageIntake.resolveVoice")(function* (
+  voice: VoiceSender,
+  text: string,
+  model: string,
+  existing: ReadonlyArray<ChatAttachment>,
+) {
+  const resolved = yield* voice.drafts
+    .resolve(voice.sessionId, text, model)
+    .pipe(
+      Effect.mapError(
+        (error) => new AttachmentClaims.AttachmentClaimError({ message: error.message }),
+      ),
+    );
+  const attachments = [...existing, ...resolved.attachments];
+  // RPC authorization ran on the marker. Never turn speech into a provider maintenance command.
+  if (isNativeMaintenanceCommand({ text: resolved.text, attachments })) {
+    return yield* new AttachmentClaims.AttachmentClaimError({
+      message: "Type maintenance commands instead of dictating them.",
+    });
+  }
+  return {
+    text: restoreAttachmentOnlyBootstrapPrompt(resolved.text, attachments.length > 0),
+    attachments,
+  };
+});
+
+const withVoiceDrafts = Effect.fn("ThreadMessageIntake.withVoiceDrafts")(function* (
+  command: Extract<
+    OrchestrationV2Command,
+    { readonly type: "message.dispatch" | "queued-run.edit" }
+  >,
+  voice: VoiceSender,
+) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  if (yield* threads.hasReceipt(command.commandId)) return command;
+  let selection = command.modelSelection;
+  let existing = command.attachments;
+  if (command.type === "queued-run.edit" && (!selection || !existing)) {
+    const { runs } = yield* threads.getThreadRecords(command.threadId, ["runs"], {
+      runIds: [command.runId],
+    });
+    const run = runs.find(
+      (candidate) => candidate.id === command.runId && candidate.status === "queued",
+    );
+    if (!run)
+      return yield* new AttachmentClaims.AttachmentClaimError({
+        message: "Message is no longer queued.",
+      });
+    selection ??= run.modelSelection;
+    existing ??= (yield* threads.getMessagesById(command.threadId, [run.userMessageId])).get(
+      run.userMessageId,
+    )?.attachments;
+  }
+  selection ??= (yield* threads.getThreadRecords(command.threadId, [])).thread.modelSelection;
+  const message = yield* resolveVoice(voice, command.text, selection.model, existing ?? []);
+  const title =
+    command.type === "message.dispatch" && command.titleSeed?.includes("[voice:")
+      ? { titleSeed: voiceTitle(message.text) }
+      : {};
+  return { ...command, ...message, ...title, modelSelection: selection };
+});
+
 /**
  * `sender.managesProviders` is whether the caller holds `providers:manage`. RPC authorization
  * has already checked every command whose payload shows a provider sign-out; a queued edit
  * that keeps its attachments is the one case decided here.
  */
-export const dispatchCommand = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (
+export const dispatchCommand = (
+  request: OrchestrationV2Command,
+  sender: { readonly managesProviders: boolean; readonly voice?: VoiceSender | undefined },
+) => {
+  if (
+    !sender.voice ||
+    (request.type !== "message.dispatch" && request.type !== "queued-run.edit") ||
+    (request.type === "message.dispatch" && request.guestMessageId !== undefined) ||
+    !VoiceDrafts.hasVoiceDraft(request.text)
+  )
+    return dispatchPrepared(request, sender);
+  return withVoiceDrafts(request, sender.voice).pipe(
+    Effect.flatMap((command) => dispatchPrepared(command, sender)),
+    Effect.scoped,
+  );
+};
+
+const dispatchPrepared = Effect.fn("ThreadMessageIntake.dispatchCommand")(function* (
   incoming: OrchestrationV2Command,
   sender: { readonly managesProviders: boolean },
 ) {
@@ -295,7 +389,23 @@ export const sendToThread = Effect.fn("ThreadMessageIntake.sendToThread")(functi
   );
 });
 
-export const launchThread = Effect.fn("ThreadMessageIntake.launchThread")(function* (
+export const launchThread = (request: ThreadLaunch.ThreadLaunchInput, voice?: VoiceSender) => {
+  const initial = request.initialMessage;
+  if (!voice || !initial || !VoiceDrafts.hasVoiceDraft(initial.text))
+    return launchPrepared(request);
+  return resolveVoice(voice, initial.text, request.modelSelection.model, initial.attachments).pipe(
+    Effect.flatMap((message) =>
+      launchPrepared({
+        ...request,
+        title: request.title.includes("[voice:") ? voiceTitle(message.text) : request.title,
+        initialMessage: { ...initial, ...message },
+      }),
+    ),
+    Effect.scoped,
+  );
+};
+
+const launchPrepared = Effect.fn("ThreadMessageIntake.launchThread")(function* (
   input: ThreadLaunch.ThreadLaunchInput,
 ) {
   const launches = yield* ThreadLaunch.ThreadLaunchService;

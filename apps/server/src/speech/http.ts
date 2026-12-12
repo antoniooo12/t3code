@@ -36,6 +36,7 @@ import * as OpenRouterSignIn from "./OpenRouterSignIn.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
 import * as SpeechService from "./SpeechService.ts";
+import * as VoiceDrafts from "./VoiceDrafts.ts";
 import * as MathSpeech from "./MathSpeech.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
 
@@ -135,6 +136,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
   "voice",
   Effect.fnUntraced(function* (handlers) {
     const speech = yield* SpeechService.SpeechService;
+    const drafts = yield* VoiceDrafts.VoiceDrafts;
     const cloud = yield* CloudSpeech.CloudSpeech;
     const openRouter = yield* OpenRouterSignIn.OpenRouterSignIn;
     const environment = yield* ServerEnvironment.ServerEnvironment;
@@ -394,7 +396,8 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         "status",
         Effect.fn("environment.voice.status")(function* (args) {
           yield* guard(args.endpoint.name);
-          return yield* speech.status.pipe(mapSpeechError);
+          const status = yield* speech.status.pipe(mapSpeechError);
+          return drafts ? VoiceDrafts.recordingStatus(status) : status;
         }),
       )
       .handle(
@@ -483,6 +486,11 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         "transcribe",
         Effect.fn("environment.voice.transcribe")(function* (args) {
           yield* guard(args.endpoint.name);
+          if (drafts) {
+            const session = yield* EnvironmentAuthenticatedPrincipal;
+            const text = yield* drafts.save(session.sessionId, args.payload).pipe(mapSpeechError);
+            return { text };
+          }
           const decoded = parseAudio(args.payload);
           if (Option.isNone(decoded)) return yield* failEnvironmentInvalidRequest("invalid_audio");
           const text = yield* speech
@@ -495,6 +503,8 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         "postProcess",
         Effect.fn("environment.voice.postProcess")(function* (args) {
           yield* guard(args.endpoint.name);
+          if (drafts && VoiceDrafts.hasVoiceDraft(args.payload.transcript))
+            return { text: args.payload.transcript };
           return yield* postProcessing
             .process(args.payload)
             .pipe(

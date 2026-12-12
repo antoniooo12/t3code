@@ -3,18 +3,24 @@ import * as DocumentText from "../provider/DocumentText.ts";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
+  AuthSessionId,
   ChatAttachmentId,
   CommandId,
+  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
   GuestMessageId,
   MessageId,
+  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
   type OrchestrationV2Command,
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { encodeSpeechPcmRequest } from "@t3tools/shared/speech";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import {
@@ -24,6 +30,8 @@ import {
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as SpeechService from "../speech/SpeechService.ts";
+import * as VoiceDrafts from "../speech/VoiceDrafts.ts";
 import { OrchestratorDispatchError } from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
@@ -61,6 +69,88 @@ const layerFailingDispatch = (captured: OrchestrationV2ServerCommand[]) =>
     dispatch: layerFailingDispatchHandler(captured),
     getThreadRecords: noPendingRuntimeRequests,
   });
+
+it.effect(
+  "only the recording session can dispatch a voice draft, using the model at send time",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const captured: OrchestrationV2ServerCommand[] = [];
+      const transcribed: Uint8Array[] = [];
+      const drafts = yield* VoiceDrafts.VoiceDrafts.pipe(
+        Effect.provide(
+          VoiceDrafts.layer.pipe(
+            Layer.provide(Layer.succeed(HostProcess.Environment, { T3_VOICE_MESSAGES: "1" })),
+            Layer.provide(
+              Layer.mock(SpeechService.SpeechService)({
+                transcribe: (pcm, options) => {
+                  transcribed.push(Uint8Array.from(pcm));
+                  return Effect.succeed(options.speechLanguage === "uk" ? "Привіт" : "/logout");
+                },
+              }),
+            ),
+            Layer.provide(NodeCrypto.layer),
+          ),
+        ),
+      );
+      if (!drafts) throw new Error("Expected voice messages to be enabled.");
+      const sessionId = AuthSessionId.make("recording-session");
+      const pcm = new Uint8Array(new Float32Array([0.5, 0, -0.5]).buffer);
+      const record = (speechLanguage: string) =>
+        drafts.save(
+          sessionId,
+          encodeSpeechPcmRequest(pcm, { ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, speechLanguage }),
+        );
+      const token = yield* record("uk");
+      const send = (model: string, text: string, session = sessionId) =>
+        ThreadMessageIntake.dispatchCommand(
+          {
+            type: "message.dispatch",
+            commandId: CommandId.make("voice-send"),
+            threadId: ThreadId.make("thread-voice"),
+            messageId: MessageId.make("message-voice"),
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model },
+            text,
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "user",
+            creationSource: "web",
+          },
+          { managesProviders: false, voice: { sessionId: session, drafts } },
+        ).pipe(
+          Effect.provide(
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              hasReceipt: () => Effect.succeed(false),
+              dispatch: layerFailingDispatchHandler(captured),
+            }),
+          ),
+          Effect.result,
+        );
+      yield* send("gpt-6.3-astra", token, AuthSessionId.make("other-session"));
+      expect(captured).toHaveLength(0);
+      yield* send("gpt-6.3-astra", "Listen " + token);
+      expect(transcribed).toHaveLength(0);
+      const command = captured[0];
+      if (command?.type !== "message.dispatch") throw new Error("Expected a voice message.");
+      expect(command.text).toBe("Listen");
+      expect(command.attachments).toHaveLength(1);
+      const attachment = command.attachments[0]!;
+      expect(attachment.id).toMatch(/^thread-voice-/);
+      expect(attachment.mimeType).toBe("audio/wav");
+      const file = resolveAttachmentPath({ attachmentsDir: config.attachmentsDir, attachment });
+      const wav = NodeFS.readFileSync(file!);
+      expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
+      expect(wav.readUInt32LE(24)).toBe(16_000);
+      expect(wav.readInt16LE(44)).toBe(16_384);
+      expect(wav.readInt16LE(48)).toBe(-16_384);
+      expect(NodeFS.readdirSync(config.attachmentsDir)).toEqual([NodePath.basename(file!)]);
+      yield* send("gpt-6.3", "Before " + token + " after");
+      expect(transcribed).toEqual([pcm]);
+      expect(captured[1]).toMatchObject({ text: "Before Привіт after", attachments: [] });
+      yield* send("gpt-6.3", yield* record("en"));
+      expect(captured).toHaveLength(2);
+    }).pipe(Effect.provide(layerIntakeTest)),
+);
 
 it.effect("claims question uploads and passes readable paths through the V2 request command", () =>
   Effect.gen(function* () {
